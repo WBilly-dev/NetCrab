@@ -1,10 +1,18 @@
-use std::time::Duration;
+use std::{
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, Instant},
+};
 
 use color_eyre::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::DefaultTerminal;
 
-use crate::ui;
+use crate::{
+    network::{self, NetworkInfo},
+    scanner::{self, Device},
+    ui,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -32,11 +40,28 @@ impl Tab {
 pub struct App {
     pub tab: Tab,
     pub running: bool,
+    pub network: Result<NetworkInfo, String>,
+    pub devices: Vec<Device>,
+    pub scanning: bool,
+    pub scan_time: Option<Duration>,
+    rx: Option<Receiver<(Vec<Device>, Duration)>>,
 }
 
 pub fn run() -> Result<()> {
+    let network = network::detect().map_err(|e| e.to_string());
+    let mut app = App {
+        tab: Tab::Devices,
+        running: true,
+        network,
+        devices: Vec::new(),
+        scanning: false,
+        scan_time: None,
+        rx: None,
+    };
+    app.start_scan();
+
     let mut terminal = ratatui::init();
-    let result = App { tab: Tab::Devices, running: true }.run(&mut terminal);
+    let result = app.run(&mut terminal);
     ratatui::restore();
     result
 }
@@ -48,19 +73,51 @@ impl App {
 
             if event::poll(Duration::from_millis(200))? {
                 if let Event::Key(key) = event::read()? {
-                    // En Windows cada tecla genera Press y Release: filtramos
                     if key.kind == KeyEventKind::Press {
                         self.on_key(key.code);
                     }
                 }
             }
+            self.poll_scan();
         }
         Ok(())
+    }
+
+    fn start_scan(&mut self) {
+        if self.scanning {
+            return;
+        }
+        let Some(info) = self.network.as_ref().ok().cloned() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.scanning = true;
+
+        thread::spawn(move || {
+            let started = Instant::now();
+            let devices = match tokio::runtime::Runtime::new() {
+                Ok(rt) => rt.block_on(scanner::scan(&info)),
+                Err(_) => Vec::new(),
+            };
+            let _ = tx.send((devices, started.elapsed()));
+        });
+    }
+
+    fn poll_scan(&mut self) {
+        let result = self.rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some((devices, elapsed)) = result {
+            self.devices = devices;
+            self.scan_time = Some(elapsed);
+            self.scanning = false;
+            self.rx = None;
+        }
     }
 
     fn on_key(&mut self, code: KeyCode) {
         match code {
             KeyCode::Char('q') | KeyCode::Esc => self.running = false,
+            KeyCode::Char('r') => self.start_scan(),
             KeyCode::Char('1') => self.tab = Tab::Devices,
             KeyCode::Char('2') => self.tab = Tab::Alerts,
             KeyCode::Char('3') => self.tab = Tab::Bandwidth,
