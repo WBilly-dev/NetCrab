@@ -1,15 +1,14 @@
+use crate::{
+    app::{App, Tab},
+    scanner::Device,
+    security::Severity,
+};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, Paragraph, Row, Table, Tabs},
-};
-
-use crate::{
-    app::{App, Tab},
-    scanner::Device,
-    security::Severity,
+    widgets::{Block, List, ListItem, Paragraph, Tabs},
 };
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -48,7 +47,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     let help = Paragraph::new(
-        " q salir · r reescanear · ←/→ o Tab pestañas · 1-3 ir a pestaña · ↑/↓ mover en Alertas",
+        "q salir · r reescanear · ←/→ pestañas · ↑/↓ seleccionar dispositivo/alerta",
     )
     .style(Style::new().fg(Color::DarkGray));
     frame.render_widget(help, footer);
@@ -76,23 +75,23 @@ fn ports_summary(d: &Device) -> String {
     }
 }
 
-fn draw_devices(frame: &mut Frame, app: &App, area: Rect) {
-    let [info_area, table_area] =
+fn draw_devices(frame: &mut Frame, app: &mut App, area: Rect) {
+    let [info_area, content_area] =
         Layout::vertical([Constraint::Length(6), Constraint::Min(0)]).areas(area);
 
     let lines = match &app.network {
         Ok(n) => vec![
             Line::from(format!(
-                "Interfaz: {}  ·  MAC: {}",
+                "Interfaz: {} · MAC: {}",
                 n.interface,
                 n.mac.as_deref().unwrap_or("desconocida")
             )),
             Line::from(format!(
-                "IP: {}/{}  ·  Máscara: {}",
+                "IP: {}/{} · Máscara: {}",
                 n.ip, n.prefix_len, n.netmask
             )),
             Line::from(format!(
-                "Red: {}/{}  ·  Gateway: {}  ·  Hosts posibles: {}",
+                "Red: {}/{} · Gateway: {} · Hosts posibles: {}",
                 n.network,
                 n.prefix_len,
                 n.gateway
@@ -110,95 +109,94 @@ fn draw_devices(frame: &mut Frame, app: &App, area: Rect) {
         ],
         Err(e) => vec![Line::from(e.clone()).style(Style::new().fg(Color::Red))],
     };
-    let info = Paragraph::new(lines).block(Block::bordered().title(" Red actual "));
-    frame.render_widget(info, info_area);
 
-    let header = Row::new([
-        "IP",
-        "TIPO",
-        "SO",
-        "Nombre",
-        "MAC",
-        "Fabricante",
-        "Latencia",
-        "Puertos",
-        "Estado",
-    ])
-    .style(Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD));
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(" Red actual ")),
+        info_area,
+    );
 
-    let rows: Vec<Row> = app
-        .devices
-        .iter()
-        .map(|d| {
-            let mut tags = Vec::new();
-            if d.is_gateway {
-                tags.push("Gateway");
-            }
-            if d.is_self {
-                tags.push("Este equipo");
-            }
-            let status = if tags.is_empty() {
-                "Activo".to_string()
-            } else {
-                tags.join(", ")
-            };
+    let [list_area, details_area] =
+        Layout::horizontal([Constraint::Percentage(35), Constraint::Percentage(65)])
+            .areas(content_area);
 
-            let style = if d.is_gateway {
-                Style::new().fg(Color::Cyan)
-            } else if d.is_self {
-                Style::new().fg(Color::Green)
-            } else {
-                Style::new()
-            };
+    draw_device_list(frame, app, list_area);
 
-            Row::new([
-                d.ip.to_string(),
-                d.device_type.label().to_string(),
-                d.os.label().to_string(),
-                d.hostname.clone().unwrap_or_else(|| "—".into()),
-                d.mac.clone().unwrap_or_else(|| "—".into()),
-                d.vendor.clone().unwrap_or_else(|| "—".into()),
-                d.rtt
-                    .map_or("—".to_string(), |r| format!("{} ms", r.as_millis())),
-                ports_summary(d),
-                status,
-            ])
-            .style(style)
-        })
-        .collect();
-
+    draw_device_details(frame, app, details_area);
+}
+fn draw_device_list(frame: &mut Frame, app: &mut App, area: Rect) {
     let title = if app.scanning {
-        format!(" {} Escaneando la red... ", spinner(app.spinner_frame))
+        format!(
+            " {} Escaneando ({}) ",
+            spinner(app.spinner_frame),
+            app.devices.len()
+        )
     } else {
-        match app.scan_time {
-            Some(t) => format!(
-                " Dispositivos ({}) · {:.1}s ",
-                app.devices.len(),
-                t.as_secs_f32()
-            ),
-            None => " Dispositivos ".to_string(),
-        }
+        format!(" Dispositivos ({}) ", app.devices.len())
     };
 
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Length(15),
-            Constraint::Length(12),
-            Constraint::Length(16),
-            Constraint::Length(17),
-            Constraint::Min(16),
-            Constraint::Length(9),
-            Constraint::Length(14),
-            Constraint::Length(12),
-        ],
-    )
-    .header(header)
-    .block(Block::bordered().title(title));
+    let items: Vec<ListItem> = app
+        .devices
+        .iter()
+        .map(|d| ListItem::new(format!("{} [{}]", d.ip, d.device_type.label())))
+        .collect();
 
-    frame.render_widget(table, table_area);
+    let list = List::new(items)
+        .block(Block::bordered().title(title))
+        .highlight_symbol("▶ ")
+        .highlight_style(Style::new().bg(Color::Rgb(45, 50, 60)));
+
+    frame.render_stateful_widget(list, area, &mut app.device_state);
 }
+fn draw_device_details(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(index) = app.device_state.selected() else {
+        draw_placeholder(frame, area, " Detalles ", "No hay dispositivos");
+        return;
+    };
 
+    let Some(device) = app.devices.get(index) else {
+        return;
+    };
+
+    let ports = if device.ports.is_empty() {
+        "—".to_string()
+    } else {
+        device
+            .ports
+            .iter()
+            .map(|p| format!("{} ({})", p.port, p.service))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let rtt = device
+        .rtt
+        .map(|r| format!("{} ms", r.as_millis()))
+        .unwrap_or_else(|| "—".to_string());
+
+    let lines = vec![
+        Line::from(format!("IP: {}", device.ip)),
+        Line::from(format!("Tipo: {}", device.device_type.label())),
+        Line::from(format!("Sistema operativo: {}", device.os.label())),
+        Line::from(format!(
+            "Hostname: {}",
+            device.hostname.as_deref().unwrap_or("—")
+        )),
+        Line::from(format!(
+            "Fabricante: {}",
+            device.vendor.as_deref().unwrap_or("—")
+        )),
+        Line::from(format!("MAC: {}", device.mac.as_deref().unwrap_or("—"))),
+        Line::from(format!("Latencia: {}", rtt)),
+        Line::from(""),
+        Line::from("Puertos abiertos:"),
+        Line::from(ports),
+    ];
+
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(" Detalles ")),
+        area,
+    );
+}
 fn draw_alerts(frame: &mut Frame, app: &mut App, area: Rect) {
     let title = format!(" Alertas de seguridad ({}) ", app.alerts.len());
 

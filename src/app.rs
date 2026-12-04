@@ -47,6 +47,7 @@ pub struct App {
     pub alerts: Vec<Alert>,
     pub score: SecurityScore,
     pub alert_state: ListState,
+    pub device_state: ListState,
     pub scanning: bool,
     pub scan_time: Option<Duration>,
     rx: Option<Receiver<(Vec<Device>, Duration)>>,
@@ -66,6 +67,11 @@ pub fn run() -> Result<()> {
             rating: "Excelente",
         },
         alert_state: ListState::default(),
+        device_state: {
+            let mut state = ListState::default();
+            state.select(Some(0));
+            state
+        },
         scanning: false,
         scan_time: None,
         rx: None,
@@ -131,6 +137,11 @@ impl App {
                 Some(0)
             });
             self.devices = devices;
+            self.device_state.select(if self.devices.is_empty() {
+                None
+            } else {
+                Some(0)
+            });
             self.scan_time = Some(elapsed);
             self.scanning = false;
             self.rx = None;
@@ -141,12 +152,16 @@ impl App {
         match code {
             KeyCode::Char('q') | KeyCode::Esc => self.running = false,
             KeyCode::Char('r') => self.start_scan(),
-            KeyCode::Down | KeyCode::Char('j') if self.tab == Tab::Alerts => {
-                self.alert_state.select_next()
-            }
-            KeyCode::Up | KeyCode::Char('k') if self.tab == Tab::Alerts => {
-                self.alert_state.select_previous()
-            }
+            KeyCode::Down | KeyCode::Char('j') => match self.tab {
+                Tab::Devices => self.device_state.select_next(),
+                Tab::Alerts => self.alert_state.select_next(),
+                _ => {}
+            },
+            KeyCode::Up | KeyCode::Char('k') => match self.tab {
+                Tab::Devices => self.device_state.select_previous(),
+                Tab::Alerts => self.alert_state.select_previous(),
+                _ => {}
+            },
             KeyCode::Char('1') => self.tab = Tab::Devices,
             KeyCode::Char('2') => self.tab = Tab::Alerts,
             KeyCode::Char('3') => self.tab = Tab::Bandwidth,
@@ -159,5 +174,11 @@ impl App {
     fn shift_tab(&mut self, by: usize) {
         let next = (self.tab.index() + by) % Tab::ALL.len();
         self.tab = Tab::ALL[next];
+    }
+
+    pub fn selected_device(&self) -> Option<&Device> {
+        self.device_state
+            .selected()
+            .and_then(|i| self.devices.get(i))
     }
 }
