@@ -6,11 +6,13 @@ use std::{
 
 use color_eyre::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use ratatui::DefaultTerminal;
+use ratatui::{DefaultTerminal, widgets::ListState};
 
 use crate::{
     network::{self, NetworkInfo},
     scanner::{self, Device},
+    score::{self, SecurityScore},
+    security::{self, Alert},
     ui,
 };
 
@@ -42,9 +44,13 @@ pub struct App {
     pub running: bool,
     pub network: Result<NetworkInfo, String>,
     pub devices: Vec<Device>,
+    pub alerts: Vec<Alert>,
+    pub score: SecurityScore,
+    pub alert_state: ListState,
     pub scanning: bool,
     pub scan_time: Option<Duration>,
     rx: Option<Receiver<(Vec<Device>, Duration)>>,
+    pub spinner_frame: usize,
 }
 
 pub fn run() -> Result<()> {
@@ -54,9 +60,16 @@ pub fn run() -> Result<()> {
         running: true,
         network,
         devices: Vec::new(),
+        alerts: Vec::new(),
+        score: SecurityScore {
+            value: 100,
+            rating: "Excelente",
+        },
+        alert_state: ListState::default(),
         scanning: false,
         scan_time: None,
         rx: None,
+        spinner_frame: 0,
     };
     app.start_scan();
 
@@ -69,6 +82,9 @@ pub fn run() -> Result<()> {
 impl App {
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         while self.running {
+            if self.scanning {
+                self.spinner_frame = (self.spinner_frame + 3) % 10;
+            }
             terminal.draw(|frame| ui::draw(frame, self))?;
 
             if event::poll(Duration::from_millis(200))? {
@@ -107,6 +123,13 @@ impl App {
     fn poll_scan(&mut self) {
         let result = self.rx.as_ref().and_then(|rx| rx.try_recv().ok());
         if let Some((devices, elapsed)) = result {
+            self.alerts = security::analyze(&devices);
+            self.score = score::calculate(&self.alerts);
+            self.alert_state.select(if self.alerts.is_empty() {
+                None
+            } else {
+                Some(0)
+            });
             self.devices = devices;
             self.scan_time = Some(elapsed);
             self.scanning = false;
@@ -118,6 +141,12 @@ impl App {
         match code {
             KeyCode::Char('q') | KeyCode::Esc => self.running = false,
             KeyCode::Char('r') => self.start_scan(),
+            KeyCode::Down | KeyCode::Char('j') if self.tab == Tab::Alerts => {
+                self.alert_state.select_next()
+            }
+            KeyCode::Up | KeyCode::Char('k') if self.tab == Tab::Alerts => {
+                self.alert_state.select_previous()
+            }
             KeyCode::Char('1') => self.tab = Tab::Devices,
             KeyCode::Char('2') => self.tab = Tab::Alerts,
             KeyCode::Char('3') => self.tab = Tab::Bandwidth,

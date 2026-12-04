@@ -1,7 +1,14 @@
 mod app;
+mod enrich;
+mod fingerprint;
 mod network;
+mod ports;
 mod scanner;
+mod security;
 mod ui;
+mod score;
+mod os;
+mod os_fingerprint;
 
 use clap::{Parser, Subcommand};
 use color_eyre::Result;
@@ -42,13 +49,15 @@ fn main() -> Result<()> {
                 None => println!("Gateway  : no detectado"),
             }
             println!("Hosts    : {}", info.host_count);
-            println!("Hosts    : {}", info.host_count);
             println!("\nEscaneando…");
 
             let rt = tokio::runtime::Runtime::new()?;
             let devices = rt.block_on(scanner::scan(&info));
 
-            println!("\n{:<16} {:<18} {:>8}  {}", "IP", "MAC", "Latencia", "Nota");
+            println!(
+                "\n{:<16} {:<20} {:<18} {:<26} {:>8}  {}",
+                "IP", "Nombre", "MAC", "Fabricante", "Latencia", "Nota"
+            );
             for d in &devices {
                 let rtt = d
                     .rtt
@@ -61,14 +70,38 @@ fn main() -> Result<()> {
                     ""
                 };
                 println!(
-                    "{:<16} {:<18} {:>8}  {}",
+                    "{:<16} {:<20} {:<18} {:<26} {:>8}  {}",
                     d.ip,
+                    d.hostname.as_deref().unwrap_or("—"),
                     d.mac.as_deref().unwrap_or("—"),
+                    d.vendor.as_deref().unwrap_or("—"),
                     rtt,
                     note
                 );
             }
             println!("\n{} dispositivos encontrados", devices.len());
+
+            println!("\nPuertos abiertos:");
+            for d in devices.iter().filter(|d| !d.ports.is_empty()) {
+                let list: Vec<String> = d
+                    .ports
+                    .iter()
+                    .map(|p| format!("{}/{}", p.port, p.service))
+                    .collect();
+                println!("  {:<16} {}", d.ip, list.join(", "));
+            }
+
+            let alerts = security::analyze(&devices);
+            println!("\nAlertas ({}):", alerts.len());
+            for a in &alerts {
+                println!(
+                    "  [{:<5}] {:<15} {} — {}",
+                    a.severity.label(),
+                    a.ip,
+                    a.title,
+                    a.detail
+                );
+            }
             Ok(())
         }
     }
