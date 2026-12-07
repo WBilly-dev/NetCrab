@@ -1,17 +1,19 @@
 mod app;
 mod enrich;
+mod events;
 mod fingerprint;
 mod network;
-mod ports;
-mod scanner;
-mod security;
-mod ui;
-mod score;
 mod os;
 mod os_fingerprint;
+mod ports;
+mod scanner;
+mod score;
+mod security;
+mod ui;
 
 use clap::{Parser, Subcommand};
 use color_eyre::Result;
+use std::env;
 
 #[derive(Parser)]
 #[command(
@@ -33,6 +35,16 @@ enum Command {
 }
 
 fn main() -> Result<()> {
+           if unsafe { libc::geteuid() } != 0 {
+        let self_path = env::current_exe().expect("No se pudo obtener la ruta del ejecutable");
+        let status = std::process::Command::new("sudo")
+            .arg(self_path)
+            .args(env::args().skip(1))
+            .status()
+            .expect("Fallo al ejecutar sudo");
+
+        std::process::exit(status.code().unwrap_or(1));
+    }
     color_eyre::install()?;
     let cli = Cli::parse();
 
@@ -51,8 +63,7 @@ fn main() -> Result<()> {
             println!("Hosts    : {}", info.host_count);
             println!("\nEscaneando…");
 
-            let rt = tokio::runtime::Runtime::new()?;
-            let devices = rt.block_on(scanner::scan(&info));
+            let devices = scanner::scan_to_vec(&info)?;
 
             println!(
                 "\n{:<16} {:<20} {:<18} {:<26} {:>8}  {}",

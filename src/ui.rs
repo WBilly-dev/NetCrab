@@ -1,6 +1,6 @@
 use crate::{
     app::{App, Tab},
-    scanner::Device,
+    // scanner::Device,
     security::Severity,
 };
 use ratatui::{
@@ -8,7 +8,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, Paragraph, Tabs},
+    widgets::{Block, LineGauge, List, ListItem, Paragraph, Tabs},
 };
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -31,7 +31,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .collect();
     let tabs = Tabs::new(titles)
         .select(app.tab.index())
-        .block(Block::bordered().title(" NetCrab "))
+        .block(Block::bordered().title(" NetCrab ---> Develop by Billy.Studio"))
         .highlight_style(Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD));
     frame.render_widget(tabs, header);
 
@@ -62,51 +62,57 @@ fn severity_style(sev: Severity) -> Style {
     }
 }
 
-fn ports_summary(d: &Device) -> String {
-    if d.ports.is_empty() {
-        return "—".to_string();
-    }
-    let shown: Vec<String> = d.ports.iter().take(4).map(|p| p.port.to_string()).collect();
-    let extra = d.ports.len().saturating_sub(4);
-    if extra > 0 {
-        format!("{} +{}", shown.join(","), extra)
-    } else {
-        shown.join(",")
-    }
-}
+// fn ports_summary(d: &Device) -> String {
+//     if d.ports.is_empty() {
+//         return "—".to_string();
+//     }
+//     let shown: Vec<String> = d.ports.iter().take(4).map(|p| p.port.to_string()).collect();
+//     let extra = d.ports.len().saturating_sub(4);
+//     if extra > 0 {
+//         format!("{} +{}", shown.join(","), extra)
+//     } else {
+//         shown.join(",")
+//     }
+// }
 
 fn draw_devices(frame: &mut Frame, app: &mut App, area: Rect) {
-    let [info_area, content_area] =
-        Layout::vertical([Constraint::Length(6), Constraint::Min(0)]).areas(area);
+    let gauge_h = if app.scanning { 1 } else { 0 };
+    let [info_area, gauge_area, content_area] = Layout::vertical([
+        Constraint::Length(6),
+        Constraint::Length(gauge_h),
+        Constraint::Min(0),
+    ])
+    .areas(area);
 
     let lines = match &app.network {
-        Ok(n) => vec![
-            Line::from(format!(
-                "Interfaz: {} · MAC: {}",
-                n.interface,
-                n.mac.as_deref().unwrap_or("desconocida")
-            )),
-            Line::from(format!(
-                "IP: {}/{} · Máscara: {}",
-                n.ip, n.prefix_len, n.netmask
-            )),
-            Line::from(format!(
-                "Red: {}/{} · Gateway: {} · Hosts posibles: {}",
-                n.network,
-                n.prefix_len,
-                n.gateway
-                    .map_or("no detectado".to_string(), |g| g.to_string()),
-                n.host_count
-            )),
-            Line::from(vec![
-                Span::raw(format!(
-                    "Seguridad: {} ({}) ",
-                    app.score.value, app.score.rating
+        Ok(n) => {
+            let mut score_line = vec![Span::raw(format!(
+                "Seguridad: {} ({}) ",
+                app.score.value, app.score.rating
+            ))];
+            score_line.extend(score_bar(app.score.value));
+
+            vec![
+                Line::from(format!(
+                    "Interfaz: {} · MAC: {}",
+                    n.interface,
+                    n.mac.as_deref().unwrap_or("desconocida")
                 )),
-                score_bar(app.score.value)[0].clone(),
-                score_bar(app.score.value)[1].clone(),
-            ]),
-        ],
+                Line::from(format!(
+                    "IP: {}/{} · Máscara: {}",
+                    n.ip, n.prefix_len, n.netmask
+                )),
+                Line::from(format!(
+                    "Red: {}/{} · Gateway: {} · Hosts posibles: {}",
+                    n.network,
+                    n.prefix_len,
+                    n.gateway
+                        .map_or("no detectado".to_string(), |g| g.to_string()),
+                    n.host_count
+                )),
+                Line::from(score_line),
+            ]
+        }
         Err(e) => vec![Line::from(e.clone()).style(Style::new().fg(Color::Red))],
     };
 
@@ -115,29 +121,73 @@ fn draw_devices(frame: &mut Frame, app: &mut App, area: Rect) {
         info_area,
     );
 
+    if app.scanning {
+        let label = format!(
+            "{} {}/{} ",
+            app.phase.label(),
+            app.progress.0,
+            app.progress.1
+        );
+        let gauge = LineGauge::default()
+            .filled_style(Style::new().fg(Color::Cyan))
+            .unfilled_style(Style::new().fg(Color::DarkGray))
+            .ratio(app.progress_ratio())
+            .label(label);
+        frame.render_widget(gauge, gauge_area);
+    }
+
     let [list_area, details_area] =
         Layout::horizontal([Constraint::Percentage(35), Constraint::Percentage(65)])
             .areas(content_area);
 
     draw_device_list(frame, app, list_area);
-
     draw_device_details(frame, app, details_area);
 }
+
 fn draw_device_list(frame: &mut Frame, app: &mut App, area: Rect) {
     let title = if app.scanning {
         format!(
-            " {} Escaneando ({}) ",
+            " {} {} ({}) ",
             spinner(app.spinner_frame),
+            app.phase.label(),
             app.devices.len()
         )
     } else {
-        format!(" Dispositivos ({}) ", app.devices.len())
+        match app.scan_time {
+            Some(t) => format!(
+                " Dispositivos ({}) · {:.1}s ",
+                app.devices.len(),
+                t.as_secs_f32()
+            ),
+            None => format!(" Dispositivos ({}) ", app.devices.len()),
+        }
     };
 
     let items: Vec<ListItem> = app
         .devices
         .iter()
-        .map(|d| ListItem::new(format!("{} [{}]", d.ip, d.device_type.label())))
+        .map(|d| {
+            let ip_style = if d.is_gateway {
+                Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD)
+            } else if d.is_self {
+                Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            let type_style = if d.is_self {
+                Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)
+            } else if d.is_gateway {
+                Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(d.ip.to_string(), ip_style),
+                Span::raw(" ["),
+                Span::styled(d.device_type.label().to_string(), type_style),
+                Span::raw("]"),
+            ]))
+        })
         .collect();
 
     let list = List::new(items)
