@@ -1,7 +1,18 @@
 [package]
 name = "netcrab"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
+authors = ["Billy.Studio <contacto@wbilly.dev@gmail>"]
+repository = "https://github.com/WBilly-dev/NetCrab"
+description = "Network analyzer and security auditor for the terminal"
+homepage = "https://github.com/WBilly-dev/NetCrab"
+license = "MIT"
+
+[package.metadata.wix]
+upgrade-guid = "9F009741-D531-4481-BE14-1C490C86E9E8"
+path-guid = "0F7FAA5C-82A9-4D22-82B6-60F5FED1C2E3"
+license = false
+eula = false
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
@@ -15,3 +26,8 @@ tokio = { version = "1.54.1", features = ["full"] }
 libc = "0.2"
 r-lanlib = "0.4"
 serde_json= "1"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
