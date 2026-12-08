@@ -1,16 +1,14 @@
+use mac_oui::Oui;
 use std::{
     net::{IpAddr, Ipv4Addr},
     process::Stdio,
     time::Duration,
 };
-use std::sync::LazyLock;
-use mac_oui::Oui;
+use tokio::{process::Command, time::timeout};
 
+use std::sync::LazyLock;
 static OUI: LazyLock<Oui> =
     LazyLock::new(|| Oui::default().expect("no se pudo cargar la base de datos OUI"));
-
-
-use tokio::{process::Command, time::timeout};
 
 pub fn vendor_for(mac: &str) -> Option<String> {
     if is_locally_administered(mac) {

@@ -200,9 +200,16 @@ fn write_or_print(path: Option<&Path>, content: &str) -> Result<()> {
 
 /// Re-ejecuta el binario con sudo si no somos root.
 /// Salta para --help / --version para no pedir contraseña sin motivo.
+// ────────────────────────────────────────────────────────────────────────
+// Re-ejecución con privilegios elevados
+// ────────────────────────────────────────────────────────────────────────
+
+/// En Unix: si no somos root, re-lanzamos con `sudo`.
+#[cfg(unix)]
 fn maybe_reexec_with_sudo() -> Result<()> {
     let args: Vec<String> = env::args().collect();
 
+    // No pedir sudo para --help / --version
     if args
         .iter()
         .skip(1)
@@ -221,4 +228,35 @@ fn maybe_reexec_with_sudo() -> Result<()> {
         .args(&args[1..])
         .status()?;
     std::process::exit(status.code().unwrap_or(1));
+}
+
+/// En Windows: si no somos administrador, re-lanzamos pidiendo elevación UAC.
+#[cfg(windows)]
+fn maybe_reexec_with_sudo() -> Result<()> {
+    let args: Vec<String> = env::args().collect();
+
+    // No pedir elevación para --help / --version
+    if args
+        .iter()
+        .skip(1)
+        .any(|a| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version"))
+    {
+        return Ok(());
+    }
+
+    if is_elevated::is_elevated() {
+        return Ok(());
+    }
+
+    let self_path = env::current_exe()?;
+    let status = runas::Command::new(self_path)
+        .args(&args[1..])
+        .status()?;
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+/// En cualquier otro SO, no hacemos nada.
+#[cfg(not(any(unix, windows)))]
+fn maybe_reexec_with_sudo() -> Result<()> {
+    Ok(())
 }

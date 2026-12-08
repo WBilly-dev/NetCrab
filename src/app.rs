@@ -371,7 +371,6 @@ impl App {
             KeyCode::Char('1') => self.tab = Tab::Devices,
             KeyCode::Char('2') => self.tab = Tab::Alerts,
             KeyCode::Char('3') => self.tab = Tab::Bandwidth,
-            KeyCode::Char('4') => self.tab = Tab::Topology,
             KeyCode::Right | KeyCode::Tab => self.shift_tab(1),
             KeyCode::Left => self.shift_tab(Tab::ALL.len() - 1),
             _ => {}

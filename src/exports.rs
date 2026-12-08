@@ -301,40 +301,40 @@ fn csv_escape(s: &str) -> String {
 
 // ─── Texto (tabla alineada) ────────────────────────────────────────────
 
-pub fn to_text(devices: &[Device]) -> String {
-    let mut s = String::new();
+// pub fn to_text(devices: &[Device]) -> String {
+//     let mut s = String::new();
 
-    writeln!(
-        s,
-        "{:<16} {:<18} {:<20} {:<14} {:<14} {}",
-        "IP", "MAC", "Vendor", "Tipo", "OS", "Hostname"
-    )
-    .unwrap();
-    writeln!(s, "{}", "─".repeat(110)).unwrap();
+//     writeln!(
+//         s,
+//         "{:<16} {:<18} {:<20} {:<14} {:<14} {}",
+//         "IP", "MAC", "Vendor", "Tipo", "OS", "Hostname"
+//     )
+//     .unwrap();
+//     writeln!(s, "{}", "─".repeat(110)).unwrap();
 
-    for d in devices {
-        let marker = if d.is_gateway {
-            "◆ "
-        } else if d.is_self {
-            "★ "
-        } else {
-            "  "
-        };
+//     for d in devices {
+//         let marker = if d.is_gateway {
+//             "◆ "
+//         } else if d.is_self {
+//             "★ "
+//         } else {
+//             "  "
+//         };
 
-        writeln!(
-            s,
-            "{marker}{:<14} {:<18} {:<20} {:<14} {:<14} {}",
-            d.ip.to_string(),
-            d.mac.as_deref().unwrap_or("—"),
-            d.vendor.as_deref().unwrap_or("—"),
-            d.device_type.label(),
-            d.os.label(),
-            d.hostname.as_deref().unwrap_or("—"),
-        )
-        .unwrap();
-    }
+//         writeln!(
+//             s,
+//             "{marker}{:<14} {:<18} {:<20} {:<14} {:<14} {}",
+//             d.ip.to_string(),
+//             d.mac.as_deref().unwrap_or("—"),
+//             d.vendor.as_deref().unwrap_or("—"),
+//             d.device_type.label(),
+//             d.os.label(),
+//             d.hostname.as_deref().unwrap_or("—"),
+//         )
+//         .unwrap();
+//     }
 
-    writeln!(s).unwrap();
-    writeln!(s, "Total: {} dispositivos", devices.len()).unwrap();
-    s
-}
+//     writeln!(s).unwrap();
+//     writeln!(s, "Total: {} dispositivos", devices.len()).unwrap();
+//     s
+// }
