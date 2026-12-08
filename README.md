@@ -24,6 +24,7 @@ git clone https://github.com/billy-studio/netcrab.git
 cd netcrab
 cargo build --release
 sudo ./target/release/netcrab
+```
 
 # 🦀 NetCrab
 
