@@ -1,7 +1,7 @@
 use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use color_eyre::Result;
@@ -22,16 +22,18 @@ pub enum Tab {
     Devices,
     Alerts,
     Bandwidth,
+    Topology,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Devices, Tab::Alerts, Tab::Bandwidth];
+    pub const ALL: [Tab; 4] = [Tab::Devices, Tab::Alerts, Tab::Bandwidth, Tab::Topology];
 
     pub fn title(self) -> &'static str {
         match self {
             Tab::Devices => "Dispositivos",
             Tab::Alerts => "Alertas",
             Tab::Bandwidth => "Ancho de banda",
+            Tab::Topology => "Topología",
         }
     }
 
@@ -53,6 +55,7 @@ pub struct App {
     pub scan_time: Option<Duration>,
     pub phase: ScanPhase,
     pub progress: (usize, usize),
+    pub status: Option<(String, Instant)>,
     pub spinner_frame: usize,
     rx: Option<Receiver<ScanEvent>>,
 }
@@ -75,6 +78,7 @@ pub fn run() -> Result<()> {
         scan_time: None,
         phase: ScanPhase::Discovery,
         progress: (0, 0),
+        status: None,
         spinner_frame: 0,
         rx: None,
     };
@@ -109,6 +113,11 @@ impl App {
             if self.scanning {
                 self.spinner_frame = self.spinner_frame.wrapping_add(1);
             }
+            if let Some((_, when)) = &self.status {
+                if when.elapsed() > Duration::from_secs(5) {
+                    self.status = None;
+                }
+            }
             terminal.draw(|frame| ui::draw(frame, self))?;
 
             if event::poll(Duration::from_millis(100))? {
@@ -136,6 +145,7 @@ impl App {
 
         // Estado limpio: la lista se irá llenando en vivo
         self.devices.clear();
+        self.status = None;
         self.alerts.clear();
         self.score = score::calculate(&self.alerts);
         self.device_state.select(None);
@@ -238,6 +248,93 @@ impl App {
         }
     }
 
+    fn export_json(&mut self) {
+        let Ok(info) = &self.network else {
+            self.status = Some(("✗ Sin información de red".into(), Instant::now()));
+            return;
+        };
+        if self.devices.is_empty() {
+            self.status = Some(("✗ Sin dispositivos que exportar".into(), Instant::now()));
+            return;
+        }
+
+        let content = crate::exports::to_json(&self.devices, info);
+        let path = "netcrab-scan.json";
+
+        match std::fs::write(path, &content) {
+            Ok(_) => {
+                fix_ownership(path);
+                self.status = Some((format!("✓ JSON exportado: {path}"), Instant::now()));
+            }
+            Err(e) => {
+                self.status = Some((format!("✗ Error escribiendo JSON: {e}"), Instant::now()));
+            }
+        }
+    }
+
+    fn export_png(&mut self) {
+        let Ok(info) = &self.network else {
+            self.status = Some(("✗ Sin información de red".into(), Instant::now()));
+            return;
+        };
+        if self.devices.is_empty() {
+            self.status = Some(("✗ Sin dispositivos que exportar".into(), Instant::now()));
+            return;
+        }
+
+        let dot_path = "netcrab-topology.dot";
+        let png_path = "netcrab-topology.png";
+
+        // 1) Escribir el .dot (fuente, por si el usuario quiere inspeccionarlo)
+        let dot_content = crate::exports::to_dot(&self.devices, info);
+        if let Err(e) = std::fs::write(dot_path, &dot_content) {
+            self.status = Some((format!("✗ Error escribiendo .dot: {e}"), Instant::now()));
+            return;
+        }
+        fix_ownership(dot_path);
+
+        // 2) Ejecutar `dot -Tpng` para generar el PNG
+        let output = std::process::Command::new(dot_binary())
+            .args(["-Tpng", dot_path, "-o", png_path])
+            .output();
+
+        match output {
+            Ok(out) if out.status.success() => {
+                fix_ownership(png_path);
+                self.status = Some((format!("✓ PNG exportado: {png_path}"), Instant::now()));
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let first = err.lines().next().unwrap_or("error desconocido");
+                self.status = Some((format!("✗ dot falló: {first}"), Instant::now()));
+            }
+            Err(_) => {
+                self.status = Some((
+                    "✗ 'dot' no encontrado · brew install graphviz".into(),
+                    Instant::now(),
+                ));
+            }
+        }
+    }
+
+    fn open_png(&mut self) {
+        let path = "netcrab-topology.png";
+        if !std::path::Path::new(path).exists() {
+            self.status = Some((
+                "✗ Primero pulsa 'i' para generar el PNG".into(),
+                Instant::now(),
+            ));
+            return;
+        }
+        match std::process::Command::new("open").arg(path).status() {
+            Ok(s) if s.success() => {
+                self.status = Some((format!("✓ Abriendo {path}"), Instant::now()));
+            }
+            _ => {
+                self.status = Some((format!("✗ No se pudo abrir {path}"), Instant::now()));
+            }
+        }
+    }
     /// Progreso global 0.0..=1.0: descubrimiento = primera mitad, análisis = segunda.
     pub fn progress_ratio(&self) -> f64 {
         let (done, total) = self.progress;
@@ -256,6 +353,11 @@ impl App {
         match code {
             KeyCode::Char('q') | KeyCode::Esc => self.running = false,
             KeyCode::Char('r') => self.start_scan(),
+            KeyCode::Char('e') => self.export_json(),
+            KeyCode::Char('i') => self.export_png(),
+            // en on_key
+            KeyCode::Char('o') => self.open_png(),
+            KeyCode::Char('4') => self.tab = Tab::Topology,
             KeyCode::Down | KeyCode::Char('j') => match self.tab {
                 Tab::Devices => self.device_state.select_next(),
                 Tab::Alerts => self.alert_state.select_next(),
@@ -269,6 +371,7 @@ impl App {
             KeyCode::Char('1') => self.tab = Tab::Devices,
             KeyCode::Char('2') => self.tab = Tab::Alerts,
             KeyCode::Char('3') => self.tab = Tab::Bandwidth,
+            KeyCode::Char('4') => self.tab = Tab::Topology,
             KeyCode::Right | KeyCode::Tab => self.shift_tab(1),
             KeyCode::Left => self.shift_tab(Tab::ALL.len() - 1),
             _ => {}
@@ -285,4 +388,39 @@ impl App {
             .selected()
             .and_then(|i| self.devices.get(i))
     }
+}
+
+/// Como el binario corre con `sudo`, los archivos quedan a nombre de root.
+/// Esto los devuelve al usuario original (variable `SUDO_USER`).
+fn fix_ownership(path: &str) {
+    if let (Ok(user), Ok(gid)) = (std::env::var("SUDO_USER"), std::env::var("SUDO_GID")) {
+        let _ = std::process::Command::new("chown")
+            .args([format!("{user}:{gid}"), path.to_string()])
+            .output();
+    }
+}
+
+/// Devuelve la ruta al binario `dot` de Graphviz, con fallback a las rutas
+/// típicas de Homebrew. Se cachea para no repetir la búsqueda.
+fn dot_binary() -> &'static str {
+    use std::sync::OnceLock;
+    static DOT: OnceLock<&'static str> = OnceLock::new();
+    DOT.get_or_init(|| {
+        for path in &[
+            "dot",
+            "/opt/homebrew/bin/dot",
+            "/usr/local/bin/dot",
+            "/usr/bin/dot",
+        ] {
+            if std::process::Command::new(path)
+                .arg("-V")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+            {
+                return *path;
+            }
+        }
+        "dot"
+    })
 }

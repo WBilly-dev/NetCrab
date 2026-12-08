@@ -1,5 +1,7 @@
 use crate::{
     app::{App, Tab},
+    fingerprint::DeviceType,
+    scanner::Device,
     // scanner::Device,
     security::Severity,
 };
@@ -44,12 +46,30 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             " Ancho de banda ",
             "Próximamente: consumo por proceso.",
         ),
+        Tab::Topology => draw_topology(frame, app, body),
     }
 
-    let help = Paragraph::new(
-        "q salir · r reescanear · ←/→ pestañas · ↑/↓ seleccionar dispositivo/alerta",
+    let (footer_text, footer_style) = if let Some((msg, _)) = &app.status {
+        let color = if msg.starts_with('✓') {
+            Color::Green
+        } else if msg.starts_with('✗') {
+            Color::Red
+        } else {
+            Color::Yellow
+        };
+        (
+            msg.clone(),
+            Style::new().fg(color).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        (
+        "q salir · r reescanear · 1-4 pestañas · ←/→ pestañas · ↑/↓ seleccionar · e JSON · i PNG"
+            .to_string(),
+        Style::new().fg(Color::DarkGray),
     )
-    .style(Style::new().fg(Color::DarkGray));
+    };
+
+    let help = Paragraph::new(footer_text).style(footer_style);
     frame.render_widget(help, footer);
 }
 
@@ -197,6 +217,7 @@ fn draw_device_list(frame: &mut Frame, app: &mut App, area: Rect) {
 
     frame.render_stateful_widget(list, area, &mut app.device_state);
 }
+
 fn draw_device_details(frame: &mut Frame, app: &App, area: Rect) {
     let Some(index) = app.device_state.selected() else {
         draw_placeholder(frame, area, " Detalles ", "No hay dispositivos");
@@ -247,6 +268,7 @@ fn draw_device_details(frame: &mut Frame, app: &App, area: Rect) {
         area,
     );
 }
+
 fn draw_alerts(frame: &mut Frame, app: &mut App, area: Rect) {
     let title = format!(" Alertas de seguridad ({}) ", app.alerts.len());
 
@@ -287,6 +309,173 @@ fn draw_alerts(frame: &mut Frame, app: &mut App, area: Rect) {
         .highlight_symbol("▶");
 
     frame.render_stateful_widget(list, area, &mut app.alert_state);
+}
+
+fn draw_topology(frame: &mut Frame, app: &App, area: Rect) {
+    // Cabecera con resumen de la red
+    let [header, grid] = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(area);
+
+    let gateway_str = app
+        .network
+        .as_ref()
+        .ok()
+        .and_then(|n| n.gateway)
+        .map(|g| g.to_string())
+        .unwrap_or_else(|| "—".to_string());
+
+    let counts = (
+        app.devices
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.device_type,
+                    DeviceType::Router | DeviceType::Nas | DeviceType::Printer
+                )
+            })
+            .count(),
+        app.devices
+            .iter()
+            .filter(|d| matches!(d.device_type, DeviceType::Camera | DeviceType::IoT))
+            .count(),
+        app.devices
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.device_type,
+                    DeviceType::Mac
+                        | DeviceType::WindowsPc
+                        | DeviceType::LinuxServer
+                        | DeviceType::Phone
+                )
+            })
+            .count(),
+        app.devices
+            .iter()
+            .filter(|d| matches!(d.device_type, DeviceType::Unknown))
+            .count(),
+    );
+
+    let header_text = format!(
+        "Gateway: {}  │  {} dispositivos  │  {} infra · {} IoT · {} equipos · {} desconocidos",
+        gateway_str,
+        app.devices.len(),
+        counts.0,
+        counts.1,
+        counts.2,
+        counts.3
+    );
+    frame.render_widget(
+        Paragraph::new(header_text)
+            .style(Style::new().fg(Color::Cyan))
+            .block(Block::bordered().title(" Topología lógica ")),
+        header,
+    );
+
+    // Grid 2x2
+    let [top, bottom] =
+        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(grid);
+    let [tl, tr] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(top);
+    let [bl, br] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(bottom);
+
+    draw_topology_group(
+        frame,
+        app,
+        tl,
+        " Infraestructura (Router · NAS · Impresora) ",
+        |d| {
+            matches!(
+                d.device_type,
+                DeviceType::Router | DeviceType::Nas | DeviceType::Printer
+            )
+        },
+    );
+    draw_topology_group(frame, app, tr, " IoT · Cámaras ", |d| {
+        matches!(d.device_type, DeviceType::Camera | DeviceType::IoT)
+    });
+    draw_topology_group(
+        frame,
+        app,
+        bl,
+        " Equipos (Mac · Windows · Linux · Móvil) ",
+        |d| {
+            matches!(
+                d.device_type,
+                DeviceType::Mac
+                    | DeviceType::WindowsPc
+                    | DeviceType::LinuxServer
+                    | DeviceType::Phone
+            )
+        },
+    );
+    draw_topology_group(frame, app, br, " Desconocidos ", |d| {
+        matches!(d.device_type, DeviceType::Unknown)
+    });
+}
+
+fn draw_topology_group<F>(frame: &mut Frame, app: &App, area: Rect, title: &str, filter: F)
+where
+    F: Fn(&Device) -> bool,
+{
+    let matching: Vec<&Device> = app.devices.iter().filter(|d| filter(d)).collect();
+
+    let lines: Vec<Line> = matching
+        .iter()
+        .map(|d| {
+            // Colores: gateway azul, self verde, resto según tipo
+            let style = if d.is_gateway {
+                Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD)
+            } else if d.is_self {
+                Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)
+            } else {
+                match d.device_type {
+                    DeviceType::Camera | DeviceType::IoT => Style::new().fg(Color::Magenta),
+                    DeviceType::Nas | DeviceType::Printer => Style::new().fg(Color::Yellow),
+                    DeviceType::Phone => Style::new().fg(Color::LightCyan),
+                    _ => Style::new().fg(Color::White),
+                }
+            };
+
+            let marker = if d.is_self {
+                "★"
+            } else if d.is_gateway {
+                "◆"
+            } else {
+                "●"
+            };
+
+            // Etiqueta: hostname si existe, si no el tipo, si no "?"
+            let label = d
+                .hostname
+                .as_deref()
+                .or(Some(d.device_type.label()))
+                .unwrap_or("?");
+
+            Line::from(vec![
+                Span::styled(format!("{} ", marker), style),
+                Span::styled(format!("{:<15}", d.ip.to_string()), style),
+                Span::styled(
+                    format!("{:<10}", d.device_type.label()),
+                    Style::new().fg(Color::DarkGray),
+                ),
+                Span::styled(label.to_string(), style),
+            ])
+        })
+        .collect();
+
+    let block = Block::bordered().title(title);
+
+    if lines.is_empty() {
+        frame.render_widget(
+            Paragraph::new("(vacío)")
+                .style(Style::new().fg(Color::DarkGray))
+                .block(block),
+            area,
+        );
+    } else {
+        frame.render_widget(Paragraph::new(lines).block(block), area);
+    }
 }
 
 fn draw_placeholder(frame: &mut Frame, area: Rect, title: &str, text: &str) {
