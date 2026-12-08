@@ -14,7 +14,6 @@ mod ui;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use color_eyre::Result;
-use std::env;
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -34,19 +33,15 @@ enum Command {
     Tui,
     /// Escanea la red y muestra el resultado
     Scan {
-        /// Formato de salida
         #[arg(long, value_enum, default_value = "text")]
         format: ScanFormat,
-        /// Archivo de salida (por defecto: stdout)
         #[arg(long, short)]
         out: Option<PathBuf>,
     },
     /// Exporta la topología de la red a un archivo
     Export {
-        /// Formato de salida
         #[arg(long, value_enum, default_value = "dot")]
         format: ExportFormat,
-        /// Archivo de salida
         #[arg(long, short, default_value = "netcrab-topology.dot")]
         out: PathBuf,
     },
@@ -67,9 +62,12 @@ enum ExportFormat {
 }
 
 fn main() -> Result<()> {
+    // En Unix (macOS/Linux) elevamos porque r-lanlib necesita paquetes crudos.
+    // En Windows no: `arp -a` funciona sin admin.
+    #[cfg(unix)]
     maybe_reexec_with_sudo()?;
-    color_eyre::install()?;
 
+    color_eyre::install()?;
     let cli = Cli::parse();
 
     match cli.command.unwrap_or(Command::Tui) {
@@ -103,14 +101,13 @@ fn main() -> Result<()> {
             };
 
             std::fs::write(&out, &content)?;
+            fix_ownership_if_sudo(&out);
             eprintln!("✓ Exportado: {}", out.display());
             Ok(())
         }
     }
 }
 
-/// Salida `scan --format=text` (la de siempre, tabla completa).
-/// Si se pasa `--out`, se escribe al archivo en lugar de a stdout.
 fn run_scan_text(
     info: &network::NetworkInfo,
     devices: &[scanner::Device],
@@ -191,6 +188,7 @@ fn write_or_print(path: Option<&Path>, content: &str) -> Result<()> {
     match path {
         Some(p) => {
             std::fs::write(p, content)?;
+            fix_ownership_if_sudo(p);
             eprintln!("✓ Escrito: {}", p.display());
         }
         None => print!("{content}"),
@@ -198,15 +196,14 @@ fn write_or_print(path: Option<&Path>, content: &str) -> Result<()> {
     Ok(())
 }
 
-/// Re-ejecuta el binario con sudo si no somos root.
-/// Salta para --help / --version para no pedir contraseña sin motivo.
 // ────────────────────────────────────────────────────────────────────────
-// Re-ejecución con privilegios elevados
+// Re-ejecución con privilegios elevados (solo Unix)
 // ────────────────────────────────────────────────────────────────────────
 
-/// En Unix: si no somos root, re-lanzamos con `sudo`.
 #[cfg(unix)]
 fn maybe_reexec_with_sudo() -> Result<()> {
+    use std::env;
+
     let args: Vec<String> = env::args().collect();
 
     // No pedir sudo para --help / --version
@@ -230,33 +227,45 @@ fn maybe_reexec_with_sudo() -> Result<()> {
     std::process::exit(status.code().unwrap_or(1));
 }
 
-/// En Windows: si no somos administrador, re-lanzamos pidiendo elevación UAC.
-#[cfg(windows)]
-fn maybe_reexec_with_sudo() -> Result<()> {
-    let args: Vec<String> = env::args().collect();
+// ────────────────────────────────────────────────────────────────────────
+// Corregir ownership de archivos creados como root
+// ────────────────────────────────────────────────────────────────────────
 
-    // No pedir elevación para --help / --version
-    if args
-        .iter()
-        .skip(1)
-        .any(|a| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version"))
-    {
-        return Ok(());
+/// Si el proceso corre como root por `sudo`, los archivos creados quedan
+/// con owner=root. Esto los devuelve al usuario original (`SUDO_USER`).
+#[cfg(unix)]
+fn fix_ownership_if_sudo(path: &Path) {
+    use std::env;
+    use std::ffi::CString;
+
+    let Some(sudo_user) = env::var_os("SUDO_USER") else {
+        return;
+    };
+    let user = sudo_user.to_string_lossy().to_string();
+
+    // Obtener uid/gid del usuario original vía `id -u` / `id -g`
+    let uid = std::process::Command::new("id")
+        .args(["-u", &user])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok());
+    let gid = std::process::Command::new("id")
+        .args(["-g", &user])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok());
+
+    let (Some(uid), Some(gid)) = (uid, gid) else {
+        return;
+    };
+
+    let Ok(path_c) = CString::new(path.as_os_str().as_encoded_bytes()) else {
+        return;
+    };
+    unsafe {
+        let _ = libc::chown(path_c.as_ptr(), uid, gid);
     }
-
-    if is_elevated::is_elevated() {
-        return Ok(());
-    }
-
-    let self_path = env::current_exe()?;
-    let status = runas::Command::new(self_path)
-        .args(&args[1..])
-        .status()?;
-    std::process::exit(status.code().unwrap_or(1));
 }
 
-/// En cualquier otro SO, no hacemos nada.
-#[cfg(not(any(unix, windows)))]
-fn maybe_reexec_with_sudo() -> Result<()> {
-    Ok(())
-}
+#[cfg(not(unix))]
+fn fix_ownership_if_sudo(_path: &Path) {}

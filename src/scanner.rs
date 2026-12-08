@@ -7,6 +7,7 @@ use std::{
 
 use tokio::{net::TcpStream, sync::Semaphore, task::JoinSet, time::timeout};
 
+#[cfg(not(target_os = "windows"))]
 use r_lanlib::{
     network, packet,
     scanners::{
@@ -31,7 +32,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_CONCURRENCY: usize = 256;
 const MAX_HOSTS: u64 = 1024;
 
-/// Log de depuración condicional (se activa con `NETCRAB_DEBUG=1`).
 macro_rules! dbg_log {
     ($($arg:tt)*) => {
         if std::env::var_os("NETCRAB_DEBUG").is_some() {
@@ -54,7 +54,6 @@ pub struct Device {
     pub os: OsType,
 }
 
-/// IPs a sondear. Si la red es enorme, se limita al /24 donde estamos.
 fn subnet_hosts(info: &NetworkInfo) -> Vec<Ipv4Addr> {
     let (base, size): (u32, u64) = if info.host_count > MAX_HOSTS {
         (u32::from(info.ip) & 0xFFFF_FF00, 256)
@@ -69,7 +68,6 @@ fn subnet_hosts(info: &NetworkInfo) -> Vec<Ipv4Addr> {
         .collect()
 }
 
-/// Devuelve la latencia si el host responde (conexión aceptada o rechazada).
 async fn probe(ip: Ipv4Addr) -> Option<Duration> {
     for port in PROBE_PORTS {
         let start = Instant::now();
@@ -133,7 +131,6 @@ pub async fn scan(info: &NetworkInfo, tx: Sender<ScanEvent>) {
         }
     }
 
-    // Este equipo siempre figura, responda o no a los sondeos
     if !known.contains_key(&info.ip) {
         let d = new_device(info, info.ip, None, None);
         known.insert(info.ip, d.clone());
@@ -141,9 +138,9 @@ pub async fn scan(info: &NetworkInfo, tx: Sender<ScanEvent>) {
     }
     dbg_log!("[SCAN] discovery: {} hosts vivos", known.len());
 
-    // ── Paso intermedio: escaneo ARP activo (r-lanlib) ──────────────────
+    // ── Paso intermedio: MACs (r-lanlib en Unix, arp -a en Windows) ─────
     let info_clone = info.clone();
-    let arp_map = tokio::task::spawn_blocking(move || scan_arp_active(&info_clone))
+    let arp_map = tokio::task::spawn_blocking(move || scan_arp(&info_clone))
         .await
         .unwrap_or_default();
     dbg_log!("[SCAN] mapa ARP: {} entradas", arp_map.len());
@@ -181,14 +178,12 @@ pub async fn scan(info: &NetworkInfo, tx: Sender<ScanEvent>) {
         let semaphore = semaphore.clone();
         set.spawn(async move {
             d.vendor = d.mac.as_deref().and_then(enrich::vendor_for);
-
             let (hostname, open) = tokio::join!(
                 enrich::hostname_for(d.ip),
                 ports::scan_host(d.ip, semaphore)
             );
             d.hostname = hostname;
             d.ports = open;
-
             classify(&mut d);
             d
         });
@@ -216,9 +211,24 @@ pub async fn scan(info: &NetworkInfo, tx: Sender<ScanEvent>) {
     });
 }
 
+// ────────────────────────────────────────────────────────────────────────
+// Obtención de MACs: activa en Unix, tabla del sistema en Windows
+// ────────────────────────────────────────────────────────────────────────
+
+/// Wrapper que elige la implementación según el SO.
+#[cfg(not(target_os = "windows"))]
+fn scan_arp(info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
+    scan_arp_active(info)
+}
+
+#[cfg(target_os = "windows")]
+fn scan_arp(_info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
+    read_arp_table()
+}
+
 /// Escaneo ARP activo con `r-lanlib`. Requiere privilegios de root.
+#[cfg(not(target_os = "windows"))]
 fn scan_arp_active(info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
-    // 1. Interfaz de red por defecto (devuelve Option, no Result)
     let interface = match network::get_default_interface() {
         Some(i) => i,
         None => {
@@ -227,7 +237,6 @@ fn scan_arp_active(info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
         }
     };
 
-    // 2. Wire de paquetes crudos
     let wire = match packet::wire::default(&interface) {
         Ok(w) => w,
         Err(e) => {
@@ -236,8 +245,6 @@ fn scan_arp_active(info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
         }
     };
 
-    // 3. Objetivo: la subred completa en formato CIDR
-    //    IPTargets::new devuelve Result<Arc<IPTargets>, RLanLibError>
     let cidr = format!("{}/{}", info.network, info.prefix_len);
     let ip_targets = match IPTargets::new(vec![cidr]) {
         Ok(t) => t,
@@ -247,10 +254,8 @@ fn scan_arp_active(info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
         }
     };
 
-    // 4. Canal para recibir resultados en tiempo real
     let (tx, rx) = std::sync::mpsc::channel::<ScanMessage>();
 
-    // 5. Configurar el escáner
     let scanner = ARPScanner::new(ARPScannerArgs {
         interface: &interface,
         packet_reader: wire.0,
@@ -263,10 +268,8 @@ fn scan_arp_active(info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
         notifier: tx,
     });
 
-    // 6. Lanzar el escaneo (corre en un hilo interno)
     let handle = scanner.scan();
 
-    // 7. Recolectar resultados hasta que termine
     let mut map = HashMap::new();
     while let Ok(msg) = rx.recv() {
         match msg {
@@ -274,18 +277,79 @@ fn scan_arp_active(info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
             ScanMessage::ARPScanDevice(device) => {
                 map.insert(device.ip, device.mac.to_string());
             }
-            // SYNScanDevice, Info y cualquier futura variante: ignoradas
             _ => {}
         }
     }
 
-    // 8. Esperar a que el hilo del escáner termine limpiamente
     let _ = handle.join();
-
     dbg_log!("[ARP] escaneo activo -> {} dispositivos", map.len());
     map
 }
-/// Único punto donde se construye un `Device` nuevo.
+
+/// Windows: leer la tabla ARP del sistema con `arp -a`.
+/// (En Windows no hay la restricción de privacidad de macOS 27.)
+#[cfg(target_os = "windows")]
+fn read_arp_table() -> HashMap<Ipv4Addr, String> {
+    let mut map = HashMap::new();
+    let out = match std::process::Command::new("arp").arg("-a").output() {
+        Ok(o) => o,
+        Err(e) => {
+            dbg_log!("[ARP] no se pudo ejecutar arp: {}", e);
+            return map;
+        }
+    };
+    if !out.status.success() {
+        dbg_log!("[ARP] arp -a falló con status {:?}", out.status);
+        return map;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+
+    for line in text.lines() {
+        let mut ip: Option<Ipv4Addr> = None;
+        let mut mac: Option<String> = None;
+        for tok in line.split_whitespace() {
+            let tok = tok.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']'));
+            if ip.is_none() {
+                if let Ok(v) = tok.parse::<Ipv4Addr>() {
+                    ip = Some(v);
+                    continue;
+                }
+            }
+            if mac.is_none() && is_mac(tok) {
+                mac = Some(normalize_mac(tok));
+            }
+        }
+        if let (Some(ip), Some(mac)) = (ip, mac) {
+            if !matches!(mac.as_str(), "00:00:00:00:00:00" | "FF:FF:FF:FF:FF:FF")
+                && !ip.is_multicast()
+            {
+                map.insert(ip, mac);
+            }
+        }
+    }
+    dbg_log!("[ARP] arp -a -> {} entradas", map.len());
+    map
+}
+
+#[cfg(target_os = "windows")]
+fn is_mac(s: &str) -> bool {
+    let parts: Vec<&str> = s.split(|c: char| c == ':' || c == '-').collect();
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 2 && u8::from_str_radix(p, 16).is_ok())
+}
+
+#[cfg(target_os = "windows")]
+fn normalize_mac(s: &str) -> String {
+    s.split(|c: char| c == ':' || c == '-')
+        .map(|p| format!("{:0>2}", p.to_uppercase()))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+// ────────────────────────────────────────────────────────────────────────
+
 fn new_device(
     info: &NetworkInfo,
     ip: Ipv4Addr,
@@ -307,13 +371,11 @@ fn new_device(
     }
 }
 
-/// Se ejecuta cuando el dispositivo ya tiene fabricante, nombre y puertos.
 fn classify(d: &mut Device) {
     d.device_type = fingerprint::identify(d);
     d.os = os_fingerprint::detect(d);
 }
 
-/// Versión bloqueante para el comando `netcrab scan`: devuelve el estado final.
 pub fn scan_to_vec(info: &NetworkInfo) -> color_eyre::Result<Vec<Device>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let rt = tokio::runtime::Runtime::new()?;

@@ -32,6 +32,5 @@ serde_json= "1"
 inherits = "release"
 lto = "thin"
 
-[target.'cfg(windows)'.dependencies]
-is_elevated = "0.1"
-runas = "1"
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+r-lanlib = "0.4"
