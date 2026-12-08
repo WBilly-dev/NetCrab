@@ -1,3 +1,5 @@
+**Rapid installation HomeBrew:** brew install wbilly-dev/netcrab/netcrab
+
 # 🦀 NetCrab
 
 > **The crab that audits your network from the terminal.**
