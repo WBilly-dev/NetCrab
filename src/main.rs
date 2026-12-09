@@ -11,6 +11,8 @@ mod scanner;
 mod score;
 mod security;
 mod ui;
+mod bandwidth;
+mod discovery;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use color_eyre::Result;
@@ -149,7 +151,26 @@ fn run_scan_text(
             d.ip,
             d.hostname.as_deref().unwrap_or("—"),
             d.mac.as_deref().unwrap_or("—"),
-            d.vendor.as_deref().unwrap_or("—"),
+            d.vendor_name().unwrap_or("—"),
+            rtt,
+            note
+        )
+        .unwrap();
+        writeln!(
+            s,
+            "{:<16} {:<20} {:<18} {:<20} {:<6} {:>8}  {}",
+            "IP", "Nombre", "MAC", "Fabricante", "País", "Latencia", "Nota"
+        )
+        .unwrap();
+        // ...
+        writeln!(
+            s,
+            "{:<16} {:<20} {:<18} {:<20} {:<6} {:>8}  {}",
+            d.ip,
+            d.hostname.as_deref().unwrap_or("—"),
+            d.mac.as_deref().unwrap_or("—"),
+            d.vendor_name().unwrap_or("—"),
+            d.vendor_country().unwrap_or("—"),
             rtt,
             note
         )
@@ -248,12 +269,22 @@ fn fix_ownership_if_sudo(path: &Path) {
         .args(["-u", &user])
         .output()
         .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok());
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u32>()
+                .ok()
+        });
     let gid = std::process::Command::new("id")
         .args(["-g", &user])
         .output()
         .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok());
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u32>()
+                .ok()
+        });
 
     let (Some(uid), Some(gid)) = (uid, gid) else {
         return;

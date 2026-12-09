@@ -8,6 +8,7 @@ use color_eyre::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{DefaultTerminal, widgets::ListState};
 
+use crate::bandwidth::{BandwidthMonitor, BandwidthSnapshot};
 use crate::{
     events::{ScanEvent, ScanPhase},
     network::{self, NetworkInfo},
@@ -58,6 +59,10 @@ pub struct App {
     pub status: Option<(String, Instant)>,
     pub spinner_frame: usize,
     rx: Option<Receiver<ScanEvent>>,
+    pub bandwidth: BandwidthSnapshot,
+    bandwidth_monitor: BandwidthMonitor,
+    pub bandwidth_iface_state: ListState,
+    pub last_bandwidth_tick: Option<Instant>,
 }
 
 pub fn run() -> Result<()> {
@@ -81,6 +86,10 @@ pub fn run() -> Result<()> {
         status: None,
         spinner_frame: 0,
         rx: None,
+        bandwidth: BandwidthSnapshot::default(),
+        bandwidth_monitor: BandwidthMonitor::new(),
+        bandwidth_iface_state: ListState::default(),
+        last_bandwidth_tick: None,
     };
     app.start_scan();
 
@@ -109,6 +118,14 @@ pub fn run() -> Result<()> {
 
 impl App {
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
+        let now = Instant::now();
+        if self
+            .last_bandwidth_tick
+            .map_or(true, |t| now.duration_since(t) >= Duration::from_secs(1))
+        {
+            self.bandwidth = self.bandwidth_monitor.tick();
+            self.last_bandwidth_tick = Some(now);
+        }
         while self.running {
             if self.scanning {
                 self.spinner_frame = self.spinner_frame.wrapping_add(1);

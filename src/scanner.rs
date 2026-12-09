@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::discovery::capture_passive;
 use tokio::{net::TcpStream, sync::Semaphore, task::JoinSet, time::timeout};
 
 #[cfg(not(target_os = "windows"))]
@@ -17,8 +18,9 @@ use r_lanlib::{
     targets::ips::IPTargets,
 };
 
+use crate::enrich;
+use crate::enrich::VendorInfo;
 use crate::{
-    enrich,
     events::{ScanEvent, ScanPhase},
     fingerprint::{self, DeviceType},
     network::NetworkInfo,
@@ -44,7 +46,7 @@ macro_rules! dbg_log {
 pub struct Device {
     pub ip: Ipv4Addr,
     pub mac: Option<String>,
-    pub vendor: Option<String>,
+    pub vendor: Option<VendorInfo>,
     pub hostname: Option<String>,
     pub rtt: Option<Duration>,
     pub ports: Vec<OpenPort>,
@@ -52,6 +54,24 @@ pub struct Device {
     pub is_self: bool,
     pub device_type: DeviceType,
     pub os: OsType,
+}
+
+impl Device {
+    pub fn vendor_name(&self) -> Option<&str> {
+        self.vendor.as_ref().map(|v| v.company.as_str())
+    }
+    pub fn vendor_country(&self) -> Option<&str> {
+        self.vendor.as_ref().and_then(|v| v.country.as_deref())
+    }
+    // pub fn vendor_address(&self) -> Option<&str> {
+    //     self.vendor.as_ref().and_then(|v| v.address.as_deref())
+    // }
+    // pub fn vendor_block(&self) -> Option<&str> {
+    //     self.vendor.as_ref().and_then(|v| v.block_size.as_deref())
+    // }
+    // pub fn is_random_mac(&self) -> bool {
+    //     self.vendor.as_ref().is_some_and(|v| v.is_private)
+    // }
 }
 
 fn subnet_hosts(info: &NetworkInfo) -> Vec<Ipv4Addr> {
@@ -145,6 +165,43 @@ pub async fn scan(info: &NetworkInfo, tx: Sender<ScanEvent>) {
         .unwrap_or_default();
     dbg_log!("[SCAN] mapa ARP: {} entradas", arp_map.len());
 
+    let iface_name = info.interface.clone(); // ajusta si network::detect da otro nombre
+    let passive =
+        tokio::task::spawn_blocking(move || capture_passive(&iface_name, Duration::from_secs(5)))
+            .await
+            .unwrap_or_default();
+
+    dbg_log!("[PASSIVE] {} assets por MAC", passive.by_mac.len());
+
+    // Fusionar los datos pasivos con los devices conocidos
+    for (mac, asset) in &passive.by_mac {
+        // Intentar mapear MAC → IP vía el asset
+        for ip in &asset.ipv4 {
+            let ip = Ipv4Addr::from(ip.octets());
+            if let Some(d) = known.get_mut(&ip) {
+                if d.mac.is_none() {
+                    d.mac = Some(mac.to_string());
+                }
+                if d.hostname.is_none() {
+                    if let Some(h) = &asset.hostname {
+                        d.hostname = Some(h.clone());
+                    }
+                }
+                // vendor_banner puede dar pistas de fabricante/OS
+                if d.vendor.is_none() {
+                    if let Some(vb) = &asset.vendor_banner {
+                        d.vendor = Some(crate::enrich::VendorInfo {
+                            company: vb.clone(),
+                            country: None,
+                            address: None,
+                            is_private: false,
+                            block_size: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
     let host_set: HashSet<Ipv4Addr> = hosts.iter().copied().collect();
     for (ip, mac) in &arp_map {
         if !host_set.contains(ip) {

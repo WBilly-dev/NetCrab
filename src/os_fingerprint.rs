@@ -1,12 +1,12 @@
-use crate::{
-    fingerprint::DeviceType,
-    os::OsType,
-    scanner::Device,
-};
+use crate::{fingerprint::DeviceType, os::OsType, scanner::Device};
 
 pub fn detect(device: &Device) -> OsType {
-    let hostname = device.hostname.as_deref().unwrap_or("").to_ascii_lowercase();
-    let vendor = device.vendor.as_deref().unwrap_or("").to_ascii_lowercase();
+    let hostname = device
+        .hostname
+        .as_deref()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let vendor = device.vendor_name().unwrap_or("").to_ascii_lowercase();
     let has = |p: u16| device.ports.iter().any(|x| x.port == p);
 
     // Shortcut: `identify` ya determinó el tipo; propagamos al SO directamente

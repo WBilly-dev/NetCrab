@@ -2,11 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::{
-    fingerprint::DeviceType,
-    network::NetworkInfo,
-    scanner::Device,
-};
+use crate::{fingerprint::DeviceType, network::NetworkInfo, scanner::Device};
 
 // ─── DOT (Graphviz) ────────────────────────────────────────────────────
 
@@ -150,8 +146,8 @@ fn node_label(d: &Device) -> String {
     }
     parts.push(kind);
 
-    if let Some(v) = &d.vendor {
-        parts.push(v.clone());
+    if let Some(v) = d.vendor_name() {
+        parts.push(v.to_string());
     }
     if let Some(m) = &d.mac {
         parts.push(m.clone());
@@ -217,21 +213,27 @@ pub fn to_json(devices: &[Device], info: &NetworkInfo) -> String {
         .iter()
         .map(|d| {
             json!({
-                "ip": d.ip.to_string(),
-                "mac": d.mac,
-                "vendor": d.vendor,
-                "hostname": d.hostname,
-                "rtt_ms": d.rtt.map(|r| r.as_millis() as u64),
-                "ports": d.ports.iter().map(|p| json!({
-                    "port": p.port,
-                    "service": p.service,
-                    "banner": p.banner,
-                })).collect::<Vec<_>>(),
-                "is_gateway": d.is_gateway,
-                "is_self": d.is_self,
-                "device_type": d.device_type.label(),
-                "os": d.os.label(),
-            })
+                            "ip": d.ip.to_string(),
+                            "mac": d.mac,
+                            "vendor": d.vendor.as_ref().map(|v| serde_json::json!({
+                "company": v.company,
+                "country": v.country,
+                "address": v.address,
+                "is_private": v.is_private,
+                "block_size": v.block_size,
+            })),
+                            "hostname": d.hostname,
+                            "rtt_ms": d.rtt.map(|r| r.as_millis() as u64),
+                            "ports": d.ports.iter().map(|p| json!({
+                                "port": p.port,
+                                "service": p.service,
+                                "banner": p.banner,
+                            })).collect::<Vec<_>>(),
+                            "is_gateway": d.is_gateway,
+                            "is_self": d.is_self,
+                            "device_type": d.device_type.label(),
+                            "os": d.os.label(),
+                        })
         })
         .collect();
 
@@ -277,7 +279,7 @@ pub fn to_csv(devices: &[Device]) -> String {
             "{},{},{},{},{},{},{},{},{},{}",
             d.ip,
             csv_escape(d.mac.as_deref().unwrap_or("")),
-            csv_escape(d.vendor.as_deref().unwrap_or("")),
+            csv_escape(d.vendor_name().unwrap_or("")),
             csv_escape(d.hostname.as_deref().unwrap_or("")),
             d.device_type.label(),
             d.os.label(),
