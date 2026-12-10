@@ -1,3 +1,4 @@
+use crate::bandwidth::fmt_rate;
 use crate::{
     app::{App, Tab},
     fingerprint::DeviceType,
@@ -10,7 +11,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, LineGauge, List, ListItem, Paragraph, Tabs},
+    widgets::{Block, LineGauge, List, ListItem, Paragraph, Row, Sparkline, Table, Tabs},
 };
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -33,19 +34,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .collect();
     let tabs = Tabs::new(titles)
         .select(app.tab.index())
-        .block(Block::bordered().title(" NetCrab ---> Develop by Billy.Studio"))
+        .block(Block::bordered().title(" NetCrab ---> Develop by Billy.Studio "))
         .highlight_style(Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD));
     frame.render_widget(tabs, header);
 
     match app.tab {
         Tab::Devices => draw_devices(frame, app, body),
         Tab::Alerts => draw_alerts(frame, app, body),
-        Tab::Bandwidth => draw_placeholder(
-            frame,
-            body,
-            " Ancho de banda ",
-            "Próximamente: consumo por proceso.",
-        ),
+        Tab::Bandwidth => draw_bandwidth(frame, app, body),
         Tab::Topology => draw_topology(frame, app, body),
     }
 
@@ -94,6 +90,11 @@ fn severity_style(sev: Severity) -> Style {
 //         shown.join(",")
 //     }
 // }
+
+fn draw_placeholder(frame: &mut Frame, area: Rect, title: &str, text: &str) {
+    let p = Paragraph::new(text).block(Block::bordered().title(title.to_string()));
+    frame.render_widget(p, area);
+}
 
 fn draw_devices(frame: &mut Frame, app: &mut App, area: Rect) {
     let gauge_h = if app.scanning { 1 } else { 0 };
@@ -201,12 +202,21 @@ fn draw_device_list(frame: &mut Frame, app: &mut App, area: Rect) {
             } else {
                 Style::new()
             };
-            ListItem::new(Line::from(vec![
+            let mut spans = vec![
                 Span::styled(d.ip.to_string(), ip_style),
                 Span::raw(" ["),
                 Span::styled(d.device_type.label().to_string(), type_style),
                 Span::raw("]"),
-            ]))
+            ];
+
+            if let Some(host) = d.hostname.as_deref().filter(|h| !h.is_empty()) {
+                spans.push(Span::raw(" "));
+                spans.push(Span::styled(
+                    format!("({host})"),
+                    Style::new().fg(Color::DarkGray),
+                ));
+            }
+            ListItem::new(Line::from(spans))
         })
         .collect();
 
@@ -244,24 +254,53 @@ fn draw_device_details(frame: &mut Frame, app: &App, area: Rect) {
         .map(|r| format!("{} ms", r.as_millis()))
         .unwrap_or_else(|| "—".to_string());
 
-    let lines = vec![
+    let vendor_lines = match device.vendor.as_ref() {
+        Some(v) => vec![
+            Line::from(format!("Fabricante: {}", v.company)),
+            Line::from(format!("País: {}", v.country.as_deref().unwrap_or("—"))),
+            Line::from(format!(
+                "Bloque MAC: {}",
+                v.block_size.as_deref().unwrap_or("—")
+            )),
+            Line::from(format!(
+                "MAC aleatoria: {}",
+                if v.is_private { "Sí" } else { "No" }
+            )),
+            Line::from(format!(
+                "Dirección: {}",
+                v.address.as_deref().unwrap_or("—")
+            )),
+        ],
+        None => vec![Line::from("Fabricante: —")],
+    };
+
+    let vlan = app
+        .network
+        .as_ref()
+        .ok()
+        .and_then(|i| i.subnets.iter().find(|s| s.network == device.subnet))
+        .map(|s| s.name.as_str())
+        .unwrap_or("—");
+
+    let mut lines = vec![
         Line::from(format!("IP: {}", device.ip)),
+        Line::from(format!("VLAN: {}", vlan)),
         Line::from(format!("Tipo: {}", device.device_type.label())),
         Line::from(format!("Sistema operativo: {}", device.os.label())),
         Line::from(format!(
             "Hostname: {}",
             device.hostname.as_deref().unwrap_or("—")
         )),
-        Line::from(format!(
-            "Fabricante: {}",
-            device.vendor.as_deref().unwrap_or("—")
-        )),
-        Line::from(format!("MAC: {}", device.mac.as_deref().unwrap_or("—"))),
-        Line::from(format!("Latencia: {}", rtt)),
-        Line::from(""),
-        Line::from("Puertos abiertos:"),
-        Line::from(ports),
     ];
+    lines.extend(vendor_lines);
+    lines.push(Line::from(format!(
+        "MAC: {}",
+        device.mac.as_deref().unwrap_or("—")
+    )));
+    lines.push(Line::from(format!("Latencia: {}", rtt)));
+    lines.push(Line::from(""));
+    lines.push(Line::from("Puertos abiertos:"));
+    lines.push(Line::from(ports));
 
     frame.render_widget(
         Paragraph::new(lines).block(Block::bordered().title(" Detalles ")),
@@ -478,9 +517,59 @@ where
     }
 }
 
-fn draw_placeholder(frame: &mut Frame, area: Rect, title: &str, text: &str) {
-    let p = Paragraph::new(text).block(Block::bordered().title(title.to_string()));
-    frame.render_widget(p, area);
+fn draw_bandwidth(frame: &mut Frame, app: &mut App, area: Rect) {
+    let [top, bottom] = Layout::vertical([Constraint::Length(12), Constraint::Min(0)]).areas(area);
+
+    // Tabla de interfaces
+    let rows: Vec<Row> = app
+        .bandwidth
+        .interfaces
+        .iter()
+        .map(|i| {
+            Row::new(vec![
+                i.name.clone(),
+                fmt_rate(i.rx_rate),
+                fmt_rate(i.tx_rate),
+                format!("{}", i.rx_total),
+                format!("{}", i.tx_total),
+            ])
+        })
+        .collect();
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(20),
+            Constraint::Length(14),
+            Constraint::Length(14),
+            Constraint::Length(14),
+            Constraint::Length(14),
+        ],
+    )
+    .header(Row::new(vec![
+        "Interfaz",
+        "↓ Ahora",
+        "↑ Ahora",
+        "↓ Total",
+        "↑ Total",
+    ]))
+    .block(Block::bordered().title(" Ancho de banda "));
+    frame.render_widget(table, top);
+
+    // Sparklines de historial (últimos 60 s)
+    let [rx_area, tx_area] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(bottom);
+    let rx: Vec<u64> = app.bandwidth.rx_history.iter().copied().collect();
+    let tx: Vec<u64> = app.bandwidth.tx_history.iter().copied().collect();
+    let rx_spark = Sparkline::default()
+        .block(Block::bordered().title(" ↓ Descarga (60 s) "))
+        .data(&rx)
+        .style(Style::new().fg(Color::Cyan));
+    let tx_spark = Sparkline::default()
+        .block(Block::bordered().title(" ↑ Subida (60 s) "))
+        .data(&tx)
+        .style(Style::new().fg(Color::Green));
+    frame.render_widget(rx_spark, rx_area);
+    frame.render_widget(tx_spark, tx_area);
 }
 
 fn score_bar(score: u8) -> Vec<Span<'static>> {

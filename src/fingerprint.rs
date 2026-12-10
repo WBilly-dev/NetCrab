@@ -38,8 +38,7 @@ pub fn identify(device: &Device) -> DeviceType {
         .as_deref()
         .unwrap_or("")
         .to_ascii_lowercase();
-    let vendor = device.vendor.as_deref().unwrap_or("").to_ascii_lowercase();
-
+    let vendor = device.vendor_name().unwrap_or("").to_ascii_lowercase();
     // ── Equipo propio: el SO es conocido en tiempo de compilación ──
     if device.is_self {
         #[cfg(target_os = "macos")]

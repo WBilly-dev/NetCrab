@@ -17,8 +17,10 @@ use r_lanlib::{
     targets::ips::IPTargets,
 };
 
+use crate::enrich;
+use crate::enrich::VendorInfo;
+use crate::network::Subnet;
 use crate::{
-    enrich,
     events::{ScanEvent, ScanPhase},
     fingerprint::{self, DeviceType},
     network::NetworkInfo,
@@ -30,21 +32,13 @@ use crate::{
 const PROBE_PORTS: [u16; 8] = [80, 443, 445, 135, 139, 22, 53, 8080];
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_CONCURRENCY: usize = 256;
-const MAX_HOSTS: u64 = 1024;
-
-macro_rules! dbg_log {
-    ($($arg:tt)*) => {
-        if std::env::var_os("NETCRAB_DEBUG").is_some() {
-            eprintln!($($arg)*);
-        }
-    };
-}
+const MAX_HOSTS_PER_SUBNET: u64 = 1024;
 
 #[derive(Debug, Clone)]
 pub struct Device {
     pub ip: Ipv4Addr,
     pub mac: Option<String>,
-    pub vendor: Option<String>,
+    pub vendor: Option<VendorInfo>,
     pub hostname: Option<String>,
     pub rtt: Option<Duration>,
     pub ports: Vec<OpenPort>,
@@ -52,17 +46,26 @@ pub struct Device {
     pub is_self: bool,
     pub device_type: DeviceType,
     pub os: OsType,
+    pub subnet: Ipv4Addr, // ← NUEVO: dirección de red a la que pertenece
 }
 
-fn subnet_hosts(info: &NetworkInfo) -> Vec<Ipv4Addr> {
-    let (base, size): (u32, u64) = if info.host_count > MAX_HOSTS {
-        (u32::from(info.ip) & 0xFFFF_FF00, 256)
-    } else {
-        (
-            u32::from(info.network),
-            1u64 << (32 - info.prefix_len as u32),
-        )
-    };
+impl Device {
+    pub fn vendor_name(&self) -> Option<&str> {
+        self.vendor.as_ref().map(|v| v.company.as_str())
+    }
+    pub fn vendor_country(&self) -> Option<&str> {
+        self.vendor.as_ref().and_then(|v| v.country.as_deref())
+    }
+}
+
+// ────────────────────────────────────────────────────────────────────────
+// Hosts a sondear por subnet (con tope por seguridad)
+// ────────────────────────────────────────────────────────────────────────
+
+fn subnet_hosts(subnet: &Subnet) -> Vec<Ipv4Addr> {
+    let raw_size = 1u64 << (32 - subnet.prefix_len as u32);
+    let size = raw_size.min(MAX_HOSTS_PER_SUBNET + 2);
+    let base = u32::from(subnet.network);
     (1..size.saturating_sub(1))
         .map(|i| Ipv4Addr::from(base + i as u32))
         .collect()
@@ -88,32 +91,34 @@ async fn probe(ip: Ipv4Addr) -> Option<Duration> {
     None
 }
 
+// ────────────────────────────────────────────────────────────────────────
+// scan() — multi-subnet
+// ────────────────────────────────────────────────────────────────────────
+
 pub async fn scan(info: &NetworkInfo, tx: Sender<ScanEvent>) {
     let started = Instant::now();
-    let hosts = subnet_hosts(info);
     let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENCY));
 
-    dbg_log!(
-        "[SCAN] red={} prefix={} hosts={} gateway={:?}",
-        info.network,
-        info.prefix_len,
-        hosts.len(),
-        info.gateway
-    );
+    // Construir la lista completa de (host, subnet) para todas las subnets
+    let mut all_hosts: Vec<(Ipv4Addr, Ipv4Addr)> = Vec::new();
+    for subnet in &info.subnets {
+        for ip in subnet_hosts(subnet) {
+            all_hosts.push((ip, subnet.network));
+        }
+    }
 
-    // ── Fase 1: descubrimiento TCP ──────────────────────────────────────
-    let total = hosts.len();
+    let total = all_hosts.len();
     let _ = tx.send(ScanEvent::Phase {
         phase: ScanPhase::Discovery,
         total,
     });
 
     let mut set = JoinSet::new();
-    for ip in hosts.iter().copied() {
+    for (ip, subnet) in all_hosts {
         let semaphore = semaphore.clone();
         set.spawn(async move {
             let _permit = semaphore.acquire().await;
-            (ip, probe(ip).await)
+            (ip, subnet, probe(ip).await)
         });
     }
 
@@ -121,8 +126,8 @@ pub async fn scan(info: &NetworkInfo, tx: Sender<ScanEvent>) {
     let mut done = 0;
     while let Some(res) = set.join_next().await {
         done += 1;
-        if let Ok((ip, Some(rtt))) = res {
-            let d = new_device(info, ip, None, Some(rtt));
+        if let Ok((ip, subnet, Some(rtt))) = res {
+            let d = new_device(info, ip, subnet, None, Some(rtt));
             known.insert(ip, d.clone());
             let _ = tx.send(ScanEvent::DeviceFound(d));
         }
@@ -131,41 +136,44 @@ pub async fn scan(info: &NetworkInfo, tx: Sender<ScanEvent>) {
         }
     }
 
-    if !known.contains_key(&info.ip) {
-        let d = new_device(info, info.ip, None, None);
-        known.insert(info.ip, d.clone());
-        let _ = tx.send(ScanEvent::DeviceFound(d));
-    }
-    dbg_log!("[SCAN] discovery: {} hosts vivos", known.len());
-
-    // ── Paso intermedio: MACs (r-lanlib en Unix, arp -a en Windows) ─────
-    let info_clone = info.clone();
-    let arp_map = tokio::task::spawn_blocking(move || scan_arp(&info_clone))
-        .await
-        .unwrap_or_default();
-    dbg_log!("[SCAN] mapa ARP: {} entradas", arp_map.len());
-
-    let host_set: HashSet<Ipv4Addr> = hosts.iter().copied().collect();
-    for (ip, mac) in &arp_map {
-        if !host_set.contains(ip) {
-            continue;
+    // Este equipo siempre figura, en la subnet primaria
+    if let Some(primary) = info.subnets.iter().find(|s| s.is_primary) {
+        if !known.contains_key(&info.ip) {
+            let d = new_device(info, info.ip, primary.network, None, None);
+            known.insert(info.ip, d.clone());
+            let _ = tx.send(ScanEvent::DeviceFound(d));
         }
-        match known.get_mut(ip) {
-            Some(d) => {
-                if d.mac.is_none() {
-                    d.mac = Some(mac.clone());
-                    let _ = tx.send(ScanEvent::DeviceUpdated(d.clone()));
+    }
+
+    // ── ARP: solo en la subnet primaria (ARP no cruza routers) ─────────
+    if let Some(primary) = info.subnets.iter().find(|s| s.is_primary) {
+        let primary_hosts: HashSet<Ipv4Addr> = subnet_hosts(primary).into_iter().collect();
+        let info_for_arp = info.clone();
+        let arp_map = tokio::task::spawn_blocking(move || scan_arp(&info_for_arp))
+            .await
+            .unwrap_or_default();
+
+        for (ip, mac) in &arp_map {
+            if !primary_hosts.contains(ip) {
+                continue;
+            }
+            match known.get_mut(ip) {
+                Some(d) => {
+                    if d.mac.is_none() {
+                        d.mac = Some(mac.clone());
+                        let _ = tx.send(ScanEvent::DeviceUpdated(d.clone()));
+                    }
+                }
+                None => {
+                    let d = new_device(info, *ip, primary.network, Some(mac.clone()), None);
+                    known.insert(*ip, d.clone());
+                    let _ = tx.send(ScanEvent::DeviceFound(d));
                 }
             }
-            None => {
-                let d = new_device(info, *ip, Some(mac.clone()), None);
-                known.insert(*ip, d.clone());
-                let _ = tx.send(ScanEvent::DeviceFound(d));
-            }
         }
     }
 
-    // ── Fase 2: análisis por dispositivo ────────────────────────────────
+    // ── Fase 2: análisis por dispositivo ───────────────────────────────
     let devices: Vec<Device> = known.into_values().collect();
     let total = devices.len();
     let _ = tx.send(ScanEvent::Phase {
@@ -193,14 +201,6 @@ pub async fn scan(info: &NetworkInfo, tx: Sender<ScanEvent>) {
     while let Some(res) = set.join_next().await {
         done += 1;
         if let Ok(d) = res {
-            dbg_log!(
-                "[SCAN] {} mac={:?} vendor={:?} host={:?} ports={}",
-                d.ip,
-                d.mac,
-                d.vendor,
-                d.hostname,
-                d.ports.len()
-            );
             let _ = tx.send(ScanEvent::DeviceUpdated(d));
         }
         let _ = tx.send(ScanEvent::Progress { done });
@@ -212,10 +212,10 @@ pub async fn scan(info: &NetworkInfo, tx: Sender<ScanEvent>) {
 }
 
 // ────────────────────────────────────────────────────────────────────────
-// Obtención de MACs: activa en Unix, tabla del sistema en Windows
+// ARP: activo en Unix, tabla del sistema en Windows
+// (siempre sobre la subnet primaria, porque ARP no cruza routers)
 // ────────────────────────────────────────────────────────────────────────
 
-/// Wrapper que elige la implementación según el SO.
 #[cfg(not(target_os = "windows"))]
 fn scan_arp(info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
     scan_arp_active(info)
@@ -226,32 +226,22 @@ fn scan_arp(_info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
     read_arp_table()
 }
 
-/// Escaneo ARP activo con `r-lanlib`. Requiere privilegios de root.
 #[cfg(not(target_os = "windows"))]
 fn scan_arp_active(info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
     let interface = match network::get_default_interface() {
         Some(i) => i,
-        None => {
-            dbg_log!("[ARP] no se pudo obtener la interfaz por defecto");
-            return HashMap::new();
-        }
+        None => return HashMap::new(),
     };
 
     let wire = match packet::wire::default(&interface) {
         Ok(w) => w,
-        Err(e) => {
-            dbg_log!("[ARP] no se pudo crear el packet wire: {}", e);
-            return HashMap::new();
-        }
+        Err(_) => return HashMap::new(),
     };
 
     let cidr = format!("{}/{}", info.network, info.prefix_len);
     let ip_targets = match IPTargets::new(vec![cidr]) {
         Ok(t) => t,
-        Err(e) => {
-            dbg_log!("[ARP] IPTargets::new falló: {}", e);
-            return HashMap::new();
-        }
+        Err(_) => return HashMap::new(),
     };
 
     let (tx, rx) = std::sync::mpsc::channel::<ScanMessage>();
@@ -282,24 +272,16 @@ fn scan_arp_active(info: &NetworkInfo) -> HashMap<Ipv4Addr, String> {
     }
 
     let _ = handle.join();
-    dbg_log!("[ARP] escaneo activo -> {} dispositivos", map.len());
     map
 }
 
-/// Windows: leer la tabla ARP del sistema con `arp -a`.
-/// (En Windows no hay la restricción de privacidad de macOS 27.)
 #[cfg(target_os = "windows")]
 fn read_arp_table() -> HashMap<Ipv4Addr, String> {
     let mut map = HashMap::new();
-    let out = match std::process::Command::new("arp").arg("-a").output() {
-        Ok(o) => o,
-        Err(e) => {
-            dbg_log!("[ARP] no se pudo ejecutar arp: {}", e);
-            return map;
-        }
+    let Ok(out) = std::process::Command::new("arp").arg("-a").output() else {
+        return map;
     };
     if !out.status.success() {
-        dbg_log!("[ARP] arp -a falló con status {:?}", out.status);
         return map;
     }
     let text = String::from_utf8_lossy(&out.stdout);
@@ -327,7 +309,6 @@ fn read_arp_table() -> HashMap<Ipv4Addr, String> {
             }
         }
     }
-    dbg_log!("[ARP] arp -a -> {} entradas", map.len());
     map
 }
 
@@ -349,14 +330,22 @@ fn normalize_mac(s: &str) -> String {
 }
 
 // ────────────────────────────────────────────────────────────────────────
+// Constructor y clasificación
+// ────────────────────────────────────────────────────────────────────────
 
 fn new_device(
     info: &NetworkInfo,
     ip: Ipv4Addr,
+    subnet: Ipv4Addr,
     mac: Option<String>,
     rtt: Option<Duration>,
 ) -> Device {
     let is_self = ip == info.ip;
+    let is_gateway = info
+        .subnets
+        .iter()
+        .any(|s| s.network == subnet && s.gateway == Some(ip));
+
     Device {
         ip,
         mac: if is_self { info.mac.clone() } else { mac },
@@ -364,10 +353,11 @@ fn new_device(
         hostname: None,
         rtt,
         ports: Vec::new(),
-        is_gateway: Some(ip) == info.gateway,
+        is_gateway,
         is_self,
         device_type: DeviceType::Unknown,
         os: OsType::Unknown,
+        subnet,
     }
 }
 
