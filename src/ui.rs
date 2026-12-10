@@ -1,3 +1,4 @@
+use crate::bandwidth::fmt_rate;
 use crate::{
     app::{App, Tab},
     fingerprint::DeviceType,
@@ -12,7 +13,6 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, LineGauge, List, ListItem, Paragraph, Row, Sparkline, Table, Tabs},
 };
-use crate::bandwidth::fmt_rate;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let [header, body, footer] = Layout::vertical([
@@ -274,8 +274,17 @@ fn draw_device_details(frame: &mut Frame, app: &App, area: Rect) {
         None => vec![Line::from("Fabricante: —")],
     };
 
+    let vlan = app
+        .network
+        .as_ref()
+        .ok()
+        .and_then(|i| i.subnets.iter().find(|s| s.network == device.subnet))
+        .map(|s| s.name.as_str())
+        .unwrap_or("—");
+
     let mut lines = vec![
         Line::from(format!("IP: {}", device.ip)),
+        Line::from(format!("VLAN: {}", vlan)),
         Line::from(format!("Tipo: {}", device.device_type.label())),
         Line::from(format!("Sistema operativo: {}", device.os.label())),
         Line::from(format!(

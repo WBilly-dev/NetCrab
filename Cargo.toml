@@ -27,14 +27,10 @@ libc = "0.2"
 serde_json= "1"
 sysinfo = "0.39"
 pcap = "2"
-flowscope = { version = "0.18", features = ["arp", "mdns", "ssdp", "netbios-ns", "asset"] }
-
-# Dependencias de captura para Windows (sin Npcap)
-[target.'cfg(target_os = "windows")'.dependencies]
-winptap = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
-pcap = "2"
 r-lanlib = "0.4"
 
 # The profile that 'dist' will build with

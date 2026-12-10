@@ -1,4 +1,6 @@
 mod app;
+mod bandwidth;
+mod config;
 mod enrich;
 mod events;
 mod exports;
@@ -11,8 +13,7 @@ mod scanner;
 mod score;
 mod security;
 mod ui;
-mod bandwidth;
-mod discovery;
+// mod discovery;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use color_eyre::Result;
@@ -46,6 +47,20 @@ enum Command {
         format: ExportFormat,
         #[arg(long, short, default_value = "netcrab-topology.dot")]
         out: PathBuf,
+    },
+    Config {
+        /// Abre el archivo en el editor por defecto tras crearlo
+        #[arg(long)]
+        edit: bool,
+        /// Solo imprime la ruta del archivo, sin crearlo ni abrirlo
+        #[arg(long)]
+        path: bool,
+        /// Imprime el contenido actual del archivo
+        #[arg(long)]
+        show: bool,
+        /// Sobrescribe el archivo con la plantilla original
+        #[arg(long)]
+        reset: bool,
     },
 }
 
@@ -105,6 +120,75 @@ fn main() -> Result<()> {
             std::fs::write(&out, &content)?;
             fix_ownership_if_sudo(&out);
             eprintln!("✓ Exportado: {}", out.display());
+            Ok(())
+        }
+        Command::Config {
+            edit,
+            path,
+            show,
+            reset,
+        } => {
+            if path {
+                match config::config_path() {
+                    Some(p) => println!("{}", p.display()),
+                    None => {
+                        eprintln!("✗ No se pudo determinar la ruta de config (HOME/APPDATA)");
+                        std::process::exit(1);
+                    }
+                }
+                return Ok(());
+            }
+
+            if show {
+                let Some(p) = config::config_path() else {
+                    eprintln!("✗ Sin ruta de config");
+                    return Ok(());
+                };
+                if !p.exists() {
+                    eprintln!("✗ No existe todavía. Ejecuta `netcrab config` para crearlo.");
+                    return Ok(());
+                }
+                match std::fs::read_to_string(&p) {
+                    Ok(s) => print!("{s}"),
+                    Err(e) => eprintln!("✗ Error leyendo {}: {e}", p.display()),
+                }
+                return Ok(());
+            }
+
+            let result = if reset {
+                config::reset_config_file().map(|p| (p, true))
+            } else {
+                config::ensure_config_file()
+            };
+
+            match result {
+                Ok((p, created)) => {
+                    if created {
+                        println!("✓ Configuración creada: {}", p.display());
+                    } else {
+                        println!("• Configuración ya existe: {}", p.display());
+                    }
+
+                    if edit {
+                        if let Err(e) = config::open_in_editor(&p) {
+                            eprintln!("✗ No se pudo abrir el editor: {e}");
+                            eprintln!("  Edita manualmente: {}", p.display());
+                        } else {
+                            println!(
+                                "✓ Archivo cerrado. Ejecuta `netcrab scan` para usar los cambios."
+                            );
+                        }
+                    } else if !created {
+                        println!("  Para editarlo: netcrab config --edit");
+                    } else {
+                        println!("  Para editarlo: netcrab config --edit");
+                    }
+                }
+                Err(e) => {
+                    eprintln!("✗ Error creando config: {e}");
+                    std::process::exit(1);
+                }
+            }
             Ok(())
         }
     }

@@ -118,23 +118,29 @@ pub fn run() -> Result<()> {
 
 impl App {
     fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
-        let now = Instant::now();
-        if self
-            .last_bandwidth_tick
-            .map_or(true, |t| now.duration_since(t) >= Duration::from_secs(1))
-        {
-            self.bandwidth = self.bandwidth_monitor.tick();
-            self.last_bandwidth_tick = Some(now);
-        }
         while self.running {
+            // Refresh del ancho de banda cada 1s
+            let now = Instant::now();
+            if self
+                .last_bandwidth_tick
+                .map_or(true, |t| now.duration_since(t) >= Duration::from_secs(1))
+            {
+                self.bandwidth = self.bandwidth_monitor.tick();
+                self.last_bandwidth_tick = Some(now);
+            }
+
+            // Spinner animado durante escaneo
             if self.scanning {
                 self.spinner_frame = self.spinner_frame.wrapping_add(1);
             }
+
+            // Auto-limpiar el mensaje de status tras 5s
             if let Some((_, when)) = &self.status {
                 if when.elapsed() > Duration::from_secs(5) {
                     self.status = None;
                 }
             }
+
             terminal.draw(|frame| ui::draw(frame, self))?;
 
             if event::poll(Duration::from_millis(100))? {

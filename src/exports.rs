@@ -214,6 +214,7 @@ pub fn to_json(devices: &[Device], info: &NetworkInfo) -> String {
         .map(|d| {
             json!({
                             "ip": d.ip.to_string(),
+                            "subnet": d.subnet.to_string(),
                             "mac": d.mac,
                             "vendor": d.vendor.as_ref().map(|v| serde_json::json!({
                 "company": v.company,

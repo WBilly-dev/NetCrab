@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    net::Ipv4Addr,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -20,7 +19,6 @@ use flowscope::{
 
 #[cfg(target_os = "windows")]
 mod capture_win {
-    use super::*;
     use winptap::{CaptureConfig, CaptureDevice, InterfaceIdentity, LinkType, PacketReceiver};
 
     pub struct PacketSource {
