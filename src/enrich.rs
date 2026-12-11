@@ -1,12 +1,11 @@
 use mac_oui::Oui;
+use std::sync::LazyLock;
 use std::{
     net::{IpAddr, Ipv4Addr},
-    // process::Stdio,
+    process::Stdio,
     time::Duration,
 };
-use tokio::time::timeout;
-
-use std::sync::LazyLock;
+use tokio::{process::Command, time::timeout};
 static OUI: LazyLock<Oui> =
     LazyLock::new(|| Oui::default().expect("no se pudo cargar la base de datos OUI"));
 
