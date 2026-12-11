@@ -1,5 +1,5 @@
 [package]
-name = "netcrab"
+name = "netcrab-tui"
 version = "0.3.0"
 edition = "2024"
 authors = ["Billy.Studio <contacto@wbilly.dev@gmail>"]
@@ -7,6 +7,10 @@ repository = "https://github.com/WBilly-dev/NetCrab"
 description = "Network analyzer and security auditor for the terminal"
 homepage = "https://github.com/WBilly-dev/NetCrab"
 license = "MIT"
+
+[[bin]]
+name = "netcrab"
+path = "src/main.rs"
 
 [package.metadata.wix]
 upgrade-guid = "9F009741-D531-4481-BE14-1C490C86E9E8"
