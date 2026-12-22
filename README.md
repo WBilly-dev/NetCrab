@@ -1,5 +1,7 @@
 <div align="center">
 
+![NetCrab TUI demo](assets/netcrab-demo.gif)
+
 # 🦀 NetCrab
 
 > **The crab that audits your network from the terminal.**
