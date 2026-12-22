@@ -9,7 +9,7 @@ It discovers every device on your LAN, identifies what they are, which OS
 they run, which ports they expose and what security risks they present —
 all from a fast terminal UI, no cloud dependencies.
 
-[![Crates.io](https://img.shields.io/crates/v/netcrab.svg)](https://crates.io/crates/netcrab)
+[![Crates.io](https://img.shields.io/crates/v/netcrab-tui.svg)](https://crates.io/crates/netcrab-tui)
 [![Release](https://img.shields.io/github/v/release/WBilly-dev/NetCrab)](https://github.com/WBilly-dev/NetCrab/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
@@ -19,7 +19,7 @@ all from a fast terminal UI, no cloud dependencies.
 
 ---
 
-##  Rapid installation
+## 🚀 Rapid installation
 
 **Homebrew (macOS / Linux):**
 ```bash
@@ -28,11 +28,11 @@ brew install wbilly-dev/netcrab/netcrab-tui
 
 **Windows (PowerShell):**
 ```bash
-irm https://github.com/WBilly-dev/NetCrab/releases/latest/download/netcrab-installer.ps1 | iex
+irm https://github.com/WBilly-dev/NetCrab/releases/latest/download/netcrab-tui-installer.ps1 | iex
 ```
 **Cargo (any platform):**
 ```bash
-cargo install netcrab
+cargo install netcrab-tui
 ```
 
 Manual: grab the .msi (Windows) or .tar.gz (macOS/Linux) from the
