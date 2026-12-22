@@ -1,7 +1,5 @@
 <div align="center">
 
-![NetCrab TUI demo](assets/netcrab-demo.gif)
-
 # 🦀 NetCrab
 
 > **The crab that audits your network from the terminal.**
@@ -20,6 +18,12 @@ all from a fast terminal UI, no cloud dependencies.
 </div>
 
 ---
+
+<div align="center">
+
+![NetCrab TUI demo](assets/netcrab-demo.gif)
+
+</div>
 
 ## 🚀 Rapid installation
 
