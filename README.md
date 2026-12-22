@@ -23,7 +23,7 @@ all from a fast terminal UI, no cloud dependencies.
 
 **Homebrew (macOS / Linux):**
 ```bash
-brew install wbilly-dev/netcrab/netcrab
+brew install wbilly-dev/netcrab/netcrab-tui
 ```
 
 **Windows (PowerShell):**
